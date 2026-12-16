@@ -1,0 +1,190 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { setTimeout as delay } from 'node:timers/promises'
+import { createRelayStore } from '../src/store.js'
+import { createRelay } from '../src/relay.js'
+
+function message(role, text, source) {
+  return {
+    id: randomUUID(),
+    role,
+    content: [{ type: 'text', text }],
+    ...(source === undefined ? {} : { source }),
+  }
+}
+
+test('each project has its own wall-time deadline timer', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-relay-timer-'))
+  try {
+    const store = createRelayStore({ dataDir: dir })
+    store.boot()
+    const p1 = store.createProject('P1')
+    const p2 = store.createProject('P2')
+    store.setCoordinator(p1.id, 'session-c1')
+    store.setCoordinator(p2.id, 'session-c2')
+    store.startPlan(p1.id, ['p1'], { maxMinutes: 0.01, maxDispatches: 1, maxRelayTurns: 10 })
+    store.startPlan(p2.id, ['p2'], { maxMinutes: 10, maxDispatches: 1, maxRelayTurns: 10 })
+    const wakes = { 'session-c1': [], 'session-c2': [] }
+    const ctx = {
+      agents: {
+        get: (id) => ({ session: { id }, status: 'idle', followup: (message) => { wakes[id]?.push(message) } }),
+      },
+      logger: { error: () => {} },
+    }
+    const relay = createRelay(ctx, store, { logger: ctx.logger })
+    await relay.approvePlanFromUser(p1.id)
+    await relay.approvePlanFromUser(p2.id)
+    assert.equal(store.snapshot().projects.find((project) => project.id === p1.id).plan.state, 'active')
+    assert.equal(store.snapshot().projects.find((project) => project.id === p2.id).plan.state, 'active')
+    await delay(1300)
+    const after = store.snapshot()
+    const one = after.projects.find((project) => project.id === p1.id)
+    const two = after.projects.find((project) => project.id === p2.id)
+    assert.equal(one.plan.state, 'stopped')
+    assert.equal(one.plan.reason, 'budget: max wall time')
+    assert.equal(two.plan.state, 'active')
+    assert.ok(wakes['session-c1'].length >= 2, 'the stopped project coordinator receives the stop notice')
+    assert.equal(wakes['session-c2'].length, 1, 'the other project only received its approval wake')
+    relay.dispose()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('a resumed worker is retained, its session is not disposed at the wake', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-relay-wake-'))
+  try {
+    const store = createRelayStore({ dataDir: dir })
+    store.boot()
+    const project = store.createProject('P1')
+    store.setCoordinator(project.id, 'session-coord')
+    store.addWorker(project.id, 'SITE', 'session-site')
+
+    const coordinatorSession = {
+      id: 'session-coord',
+      messages: [message('user', 'Please send a job.', { kind: 'user' })],
+      deriveMessages() { return this.messages },
+    }
+    const coordinator = {
+      session: coordinatorSession,
+      status: 'idle',
+      wakes: [],
+      followup(wake) { this.wakes.push(wake) },
+    }
+
+    let workerDisposeCalls = 0
+    const workerSession = {
+      id: 'session-site',
+      messages: [],
+      deriveMessages() { return this.messages },
+    }
+    const worker = {
+      session: workerSession,
+      status: 'idle',
+      turn: null,
+      followup(job) {
+        this.session.messages.push(job)
+        this.status = 'running'
+        this.turn = new Promise((resolve) => {
+          setTimeout(() => {
+            this.session.messages.push(message('assistant', 'TOKEN-WAKE-OK'))
+            this.status = 'idle'
+            resolve()
+          }, 20)
+        })
+      },
+      whenIdle() { return this.turn ?? Promise.resolve() },
+      cancel() {},
+    }
+    const handle = {
+      agent: worker,
+      dispose: async () => {
+        workerDisposeCalls += 1
+      },
+    }
+
+    const ctx = {
+      agents: {
+        get: (id) => (id === 'session-coord' ? coordinator : undefined),
+        resume: async () => handle,
+      },
+      logger: { error: () => {} },
+    }
+    const relay = createRelay(ctx, store, { logger: ctx.logger })
+
+    const started = Date.now()
+    const result = await relay.dispatch(coordinator, 'SITE', 'Write a token and reply.')
+    const elapsed = Date.now() - started
+    assert.match(result, /lane reply was delivered/)
+    assert.equal(coordinator.wakes.length, 1)
+    assert.match(coordinator.wakes[0].content[0].text, /\[relay: lane reply from SITE @ P1\]/)
+    assert.match(coordinator.wakes[0].content[0].text, /Project: P1/)
+    assert.equal(coordinator.wakes[0].source.kind, 'dsh-relay')
+    assert.ok(elapsed < 400, `wake path took ${elapsed} ms`)
+    const afterWake = store.snapshot().projects[0].jobs[0]
+    assert.equal(afterWake.status, 'replied')
+    assert.equal(afterWake.wakeMode, 'live')
+    assert.ok(afterWake.wakeDelayMs < 250, `wakeDelayMs=${afterWake.wakeDelayMs}`)
+    assert.equal(afterWake.disposeMs, undefined)
+    assert.equal(workerDisposeCalls, 0, 'the resumed worker handle is retained, not disposed')
+
+    await delay(650)
+    const afterWait = store.snapshot().projects[0].jobs[0]
+    assert.equal(workerDisposeCalls, 0, 'no delayed disposal happens after the wake')
+    assert.equal(afterWait.disposeMs, undefined)
+    relay.dispose()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('a resumed coordinator is retained when an approved plan wakes it', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-relay-coord-'))
+  try {
+    const store = createRelayStore({ dataDir: dir })
+    store.boot()
+    const project = store.createProject('P1')
+    store.setCoordinator(project.id, 'session-coord')
+    store.startPlan(project.id, ['one'], { maxMinutes: 10, maxDispatches: 2, maxRelayTurns: 10 })
+
+    const wakes = []
+    let disposeCalls = 0
+    const coordinator = {
+      session: {
+        id: 'session-coord',
+        messages: [],
+        deriveMessages() { return this.messages },
+      },
+      status: 'idle',
+      followup(wake) { wakes.push(wake) },
+    }
+    const handle = {
+      agent: coordinator,
+      dispose: async () => { disposeCalls += 1 },
+    }
+    const ctx = {
+      agents: {
+        get: () => undefined,
+        resume: async () => handle,
+      },
+      logger: { error: () => {} },
+    }
+    const relay = createRelay(ctx, store, { logger: ctx.logger })
+    await relay.approvePlanFromUser(project.id)
+    assert.equal(wakes.length, 1)
+    assert.match(wakes[0].content[0].text, /\[relay: plan approved @ P1\]/)
+    assert.equal(disposeCalls, 0, 'the resumed coordinator handle is retained, not disposed')
+    assert.equal(store.snapshot().projects[0].plan.state, 'active')
+
+    relay.stopPlanFromUser(project.id)
+    relay.dispose()
+    await delay(100)
+    assert.equal(disposeCalls, 0, 'no delayed coordinator disposal happens')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

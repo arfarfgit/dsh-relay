@@ -1,0 +1,12 @@
+{
+  "name": "@local/relay-test-driver",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Disposable acceptance driver for the session relay. Installed only in the throwaway scratch profile.",
+  "exports": { ".": "./index.js" },
+  "files": ["index.js", "cordis.patch.yml"],
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" }
+  }
+}

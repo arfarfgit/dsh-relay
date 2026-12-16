@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Session relay",
+    "description": "A consent-gated postman between named project coordinators and their worker sessions. Manage multiple projects, dispatch one job at a time, and approve or stop per-project plans."
+  }
+}

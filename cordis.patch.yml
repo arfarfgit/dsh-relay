@@ -1,0 +1,3 @@
+- insert:
+    - id: dsh-relay
+      name: '@npmghost/dsh-relay'

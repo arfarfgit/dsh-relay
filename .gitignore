@@ -1,0 +1,11 @@
+.scratch-home/
+.scratch-home-*/
+.scratch-home-projects-*/
+.ui-scratch-home/
+.ui-scratch-home-*/
+.ui-resume-home/
+.ui-resume-home-*/
+.tmp*/
+.probe-*/
+node_modules/
+tests/evidence/

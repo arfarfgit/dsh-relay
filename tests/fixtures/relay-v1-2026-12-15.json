@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "coordinator": "session-placeholder-coordinator",
+  "workers": [
+    {
+      "label": "BUILDER",
+      "sessionId": "session-placeholder-worker"
+    }
+  ],
+  "plan": {
+    "id": null,
+    "state": "inactive",
+    "steps": [],
+    "budget": {
+      "maxDispatches": 20,
+      "maxMinutes": 120,
+      "maxRelayTurns": 40
+    },
+    "startedAt": null,
+    "dispatches": 0,
+    "relayTurns": 0
+  },
+  "jobs": [
+    {
+      "id": "296ad9aa-b540-406c-8400-866f45b3c6cf",
+      "label": "BUILDER",
+      "sessionId": "session-placeholder-worker",
+      "status": "replied",
+      "sentAt": "2026-12-15T22:16:42.677Z",
+      "repliedAt": "2026-12-15T22:17:37.839Z",
+      "planId": null
+    },
+    {
+      "id": "bda04184-b31a-4280-a4e9-6383fb210edc",
+      "label": "BUILDER",
+      "sessionId": "session-placeholder-worker",
+      "status": "replied",
+      "sentAt": "2026-12-15T22:23:32.910Z",
+      "repliedAt": "2026-12-15T22:24:29.306Z",
+      "planId": null
+    }
+  ],
+  "notices": []
+}

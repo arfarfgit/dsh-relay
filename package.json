@@ -1,0 +1,83 @@
+{
+  "name": "@npmghost/dsh-relay",
+  "version": "0.2.3",
+  "description": "Session relay for DeepSeek Harness: a consent-gated postman between named project coordinators and their worker sessions.",
+  "type": "module",
+  "main": "./src/index.js",
+  "exports": {
+    ".": "./src/index.js",
+    "./client": "./src/client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "src",
+    "cordis.patch.yml",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE",
+    "locale",
+    "icon.svg",
+    "screenshot.png",
+    "tests/acceptance.mjs",
+    "tests/acceptance-projects.mjs",
+    "tests/runtime.mjs",
+    "tests/ui-smoke.mjs",
+    "tests/ui-resume-smoke.mjs",
+    "tests/client.test.mjs",
+    "tests/relay.test.mjs",
+    "tests/store.test.mjs",
+    "tests/driver",
+    "tests/fixtures",
+    "tests/TEST-REPORT-2026-12-15.md",
+    "tests/TEST-REPORT-v0.2.1-2026-12-16.md",
+    "tests/TEST-REPORT-v0.2.2-2026-12-16.md",
+    "tests/TEST-REPORT-v0.2.3-2026-12-16.md",
+    "tests/TEST-REPORT-v2-2026-12-15.md"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/arfarfgit/dsh-relay.git"
+  },
+  "bugs": {
+    "url": "https://github.com/arfarfgit/dsh-relay/issues"
+  },
+  "homepage": "https://github.com/arfarfgit/dsh-relay#readme",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-settings"
+      ]
+    }
+  },
+  "engines": {
+    "node": ">=20",
+    "dsh": ">=0.2.2-rc.3 <0.3.0-0 || >=0.3.0-rc.2 <0.4.0-0"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": ">=4.1.0 <4.3.0",
+    "@deepseek-ai/dsh-client-locale": ">=0.2.2-rc.3 <0.3.0-0 || >=0.3.0-rc.2 <0.4.0-0",
+    "@deepseek-ai/dsh-client-ui-settings": ">=0.2.2-rc.3 <0.3.0-0 || >=0.3.0-rc.2 <0.4.0-0"
+  },
+  "keywords": [
+    "dsh-plugin",
+    "dsh",
+    "deepseek-harness",
+    "session",
+    "relay",
+    "coordinator",
+    "worker"
+  ],
+  "license": "MIT",
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "test:acceptance": "node tests/acceptance.mjs",
+    "test:ui": "node tests/ui-smoke.mjs"
+  }
+}
