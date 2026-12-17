@@ -7,7 +7,7 @@ plugin delivers one complete job to that label inside the caller's project, wait
 for the worker's turn to settle, and wakes the project's coordinator with the
 reply. It does not think, plan, rewrite messages, or install itself.
 
-![Session relay settings card](https://cdn.jsdelivr.net/npm/@npmghost/dsh-relay@0.2.3/screenshot.png)
+![Session relay settings card](https://cdn.jsdelivr.net/npm/@npmghost/dsh-relay@0.2.4/screenshot.png)
 
 Built and verified on **DSH 0.2.2-rc.3** (the 0.2.2 runtime; cordis 4.1.0) and
 **DSH 0.3.0-rc.3** (the stock `app.asar` runtime; cordis 4.2.1). Re-run the
@@ -18,6 +18,8 @@ replacement, and moves worker-form errors beside the form.
 Version **0.2.2** retains resumed agents for the Host lifetime so a relay-woken
 session stays visible in the sidebar after its reply.
 Version **0.2.3** adds DSH 0.3.0-rc.x Host connection compatibility.
+Version **0.2.4** is the privacy-scrubbed packaging republish of 0.2.3; no
+functional changes.
 
 ## DSH runtime compatibility
 

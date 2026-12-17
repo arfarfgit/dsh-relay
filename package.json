@@ -1,6 +1,6 @@
 {
   "name": "@npmghost/dsh-relay",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "Session relay for DeepSeek Harness: a consent-gated postman between named project coordinators and their worker sessions.",
   "type": "module",
   "main": "./src/index.js",

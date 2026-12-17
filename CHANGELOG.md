@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.4 — 2026-12-17
+
+Privacy-scrubbed packaging republish of 0.2.3. No functional changes.
+
+- Version bump only: after the whole-package unpublish, npm retained the 0.2.3
+  version tombstone and rejected a republish of 0.2.3. 0.2.4 is the same clean
+  source with the version changed.
+- The privacy scrub removed public project names, profile names, local paths and
+  real session ids from the repository. Test evidence is excluded from the npm
+  package; the screenshot is included.
+- The 0.2.3 verification report remains the code/test record.
+
 ## 0.2.3 — 2026-12-16
 
 DSH 0.3.0-rc.x Host compatibility. No tool, consent, project, wake, retained-agent,
