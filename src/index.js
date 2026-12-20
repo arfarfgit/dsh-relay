@@ -177,6 +177,7 @@ function registerTools(ctx, store, relay) {
     description:
       'Dispatch one job message to one named worker session in the calling coordinator\'s project and wait for its turn to settle. '
       + 'The lane reply returns later as a relay wake, not in this tool result. Refused when that session already has a job in flight in any project. '
+      + 'If the coordinator receives a user message while the job is in flight, the call returns early so the coordinator can read and answer the user; the job keeps running and its lane reply still arrives as a relay wake. '
       + 'In Step mode the tool refuses a call from a relay-wake turn unless the calling coordinator\'s project has an active Plan.',
     parameters: {
       label: { type: 'string', required: true, description: 'Worker label inside the calling coordinator\'s project, for example SITE.' },

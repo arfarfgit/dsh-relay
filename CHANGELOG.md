@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.0 — 2026-12-20
+
+- Mid-flight user speech: while `relay_send` waits for its worker, the relay
+  watches the coordinator's inbox. When the coordinator receives a user-authored
+  message (typed or steered by the user), `relay_send` returns early with a note
+  that the job is still in flight, so the coordinator can read and answer it.
+  The job keeps running; when the worker settles its lane reply (or a withheld
+  notice) still wakes the coordinator as a relay wake.
+- A relay-sourced message (wake, lane reply, plan notice) never ends the wait.
+- `relay_send` tool description mentions the early return.
+- README: mid-flight user speech documented under Step mode.
+- Installed in a live profile via host restart and confirmed working in use.
+
 ## 0.2.4 — 2026-12-17
 
 Privacy-scrubbed packaging republish of 0.2.3. No functional changes.

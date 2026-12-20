@@ -239,7 +239,54 @@ export function createRelay(ctx, store, options = {}) {
     return lines.join('\n')
   }
 
-  const sendJob = async (project, worker, text, planId) => {
+  const isUserSpeech = (message) => message !== null && message !== undefined
+    && message.role === 'user' && message.source?.kind === 'user'
+
+  const sameAgent = (a, b) => a === b || (a !== undefined && a !== null && b !== undefined && b !== null && a.id !== undefined && a.id === b.id)
+
+  /**
+   * Wait for the worker's turn to settle, or return early when the coordinator
+   * receives a user-authored message while the job is in flight. The relay must
+   * not leave the coordinator deaf during a long job: a user message opens the
+   * wait so the coordinator's next step can read it, while the job keeps running.
+   */
+  const waitForWorker = (workerAgent, coordinatorAgent) => new Promise((resolve) => {
+    let settled = false
+    let off
+    const finish = (value) => {
+      if (settled) return
+      settled = true
+      if (typeof off === 'function') {
+        try { off() } catch {}
+      }
+      resolve(value)
+    }
+    const inbox = coordinatorAgent !== undefined && coordinatorAgent !== null ? coordinatorAgent.inbox : undefined
+    if (inbox !== undefined && inbox !== null && typeof ctx.on === 'function') {
+      try {
+        off = ctx.on('agent/inbox/inserted', ({ agent: insertedAgent, message }) => {
+          if (sameAgent(insertedAgent, coordinatorAgent) && isUserSpeech(message)) finish({ kind: 'user' })
+        })
+      } catch (error) {
+        logError('could not watch the coordinator inbox', error)
+      }
+      // Subscribe before reading pending input so an arrival cannot fall between them.
+      const pending = [
+        ...(Array.isArray(inbox.nextStep) ? inbox.nextStep : []),
+        ...(Array.isArray(inbox.nextTurn) ? inbox.nextTurn : []),
+      ]
+      if (pending.some(isUserSpeech)) {
+        finish({ kind: 'user' })
+        return
+      }
+    }
+    workerAgent.whenIdle().then(
+      () => finish({ kind: 'idle' }),
+      (error) => finish({ kind: 'error', error }),
+    )
+  })
+
+  const sendJob = async (project, worker, text, planId, coordinator) => {
     const label = worker.label
     const liveBefore = ctx.agents.get(worker.sessionId)
     if (liveBefore !== undefined && liveBefore.status !== 'idle') {
@@ -263,42 +310,71 @@ export function createRelay(ctx, store, options = {}) {
 
     const agent = ensured.agent
     const beforeAssistantId = lastAssistant(agent.session)?.id
+    let waitOutcome
     try {
       agent.followup(makeRelayMessage(text, `Relay job for ${label} @ ${project.name}`))
-      await agent.whenIdle()
+      waitOutcome = await waitForWorker(agent, coordinator)
     } catch (error) {
       store.markJobInterrupted(project.id, job.id, String(error?.message ?? error))
       try { agent.cancel({ kind: 'relay-error' }) } catch {}
       throw new Error(`job ${job.id} to ${label} was interrupted: ${String(error?.message ?? error)}`)
     }
-
-    const finalAssistant = lastAssistant(agent.session)
-    const fresh = finalAssistant !== undefined && finalAssistant.id !== beforeAssistantId
-    const reply = capReply(fresh ? textOf(finalAssistant) : '')
-    const repliedJob = store.markJobReplied(project.id, job.id)
-    const repliedAtMs = Date.parse(repliedJob.repliedAt)
-    const after = currentProject(project.id)
-    if (after === undefined) {
-      throw new Error('the project disappeared while the job was running')
+    if (waitOutcome.kind === 'error') {
+      const error = waitOutcome.error
+      store.markJobInterrupted(project.id, job.id, String(error?.message ?? error))
+      try { agent.cancel({ kind: 'relay-error' }) } catch {}
+      throw new Error(`job ${job.id} to ${label} was interrupted: ${String(error?.message ?? error)}`)
     }
 
-    if (job.planId !== null) {
-      if (after.plan.state !== 'active' || after.plan.id !== job.planId) {
-        return `Job ${job.id} to ${label} completed, but the plan in project "${after.name}" is no longer active; its result was withheld. Report the stop to the user and end your turn.`
+    /** Deliver the worker's reply to the coordinator (lane reply wake or withheld notice). */
+    const finishJob = async () => {
+      const finalAssistant = lastAssistant(agent.session)
+      const fresh = finalAssistant !== undefined && finalAssistant.id !== beforeAssistantId
+      const reply = capReply(fresh ? textOf(finalAssistant) : '')
+      const repliedJob = store.markJobReplied(project.id, job.id)
+      const repliedAtMs = Date.parse(repliedJob.repliedAt)
+      const after = currentProject(project.id)
+      if (after === undefined) {
+        throw new Error('the project disappeared while the job was running')
       }
-      const reserved = store.reserveRelayTurn(project.id, job.planId)
-      if (!reserved.ok) {
-        clearDeadline(project.id)
-        return `Job ${job.id} to ${label} completed, but the plan in project "${after.name}" stopped (${reserved.reason}); its result was withheld. Report the stop to the user and end your turn.`
+
+      if (job.planId !== null) {
+        if (after.plan.state !== 'active' || after.plan.id !== job.planId) {
+          return `Job ${job.id} to ${label} completed, but the plan in project "${after.name}" is no longer active; its result was withheld. Report the stop to the user and end your turn.`
+        }
+        const reserved = store.reserveRelayTurn(project.id, job.planId)
+        if (!reserved.ok) {
+          clearDeadline(project.id)
+          return `Job ${job.id} to ${label} completed, but the plan in project "${after.name}" stopped (${reserved.reason}); its result was withheld. Report the stop to the user and end your turn.`
+        }
+        const freshProject = currentProject(project.id)
+        if (freshProject === undefined) {
+          throw new Error('the project disappeared while the wake was being prepared')
+        }
+        const wakeText = wakeTextForReply(freshProject, worker, job, reply, true)
+        let wake
+        try {
+          wake = await wakeCoordinator(project.id, wakeText, `Lane reply from ${label} @ ${freshProject.name}`)
+          try {
+            store.setJobWake(project.id, job.id, {
+              mode: wake.mode,
+              wakeAt: new Date().toISOString(),
+              wakeDelayMs: Date.now() - repliedAtMs,
+              wakeMs: wake.ms,
+            })
+          } catch (error) {
+            logError('could not record the job wake timing', error)
+          }
+        } catch (error) {
+          logError('could not wake the coordinator with a lane reply', error)
+          return `Job ${job.id} to ${label} completed in project "${freshProject.name}", but the coordinator wake failed: ${String(error?.message ?? error)}`
+        }
+        return `Job ${job.id} to ${label} completed; its lane reply was delivered to the coordinator as a relay wake. End your turn now; the next relay wake continues the plan.`
       }
-      const freshProject = currentProject(project.id)
-      if (freshProject === undefined) {
-        throw new Error('the project disappeared while the wake was being prepared')
-      }
-      const wakeText = wakeTextForReply(freshProject, worker, job, reply, true)
-      let wake
+
+      const wakeText = wakeTextForReply(after, worker, job, reply, false)
       try {
-        wake = await wakeCoordinator(project.id, wakeText, `Lane reply from ${label} @ ${freshProject.name}`)
+        const wake = await wakeCoordinator(project.id, wakeText, `Lane reply from ${label} @ ${after.name}`)
         try {
           store.setJobWake(project.id, job.id, {
             mode: wake.mode,
@@ -311,29 +387,43 @@ export function createRelay(ctx, store, options = {}) {
         }
       } catch (error) {
         logError('could not wake the coordinator with a lane reply', error)
-        return `Job ${job.id} to ${label} completed in project "${freshProject.name}", but the coordinator wake failed: ${String(error?.message ?? error)}`
+        return `Job ${job.id} to ${label} completed in project "${after.name}", but the coordinator wake failed: ${String(error?.message ?? error)}`
       }
-      return `Job ${job.id} to ${label} completed; its lane reply was delivered to the coordinator as a relay wake. End your turn now; the next relay wake continues the plan.`
+      return `Job ${job.id} to ${label} completed; its lane reply was delivered to the coordinator as a relay wake. End your turn now; the lane reply arrives as a relay wake.`
     }
 
-    const wakeText = wakeTextForReply(after, worker, job, reply, false)
-    try {
-      const wake = await wakeCoordinator(project.id, wakeText, `Lane reply from ${label} @ ${after.name}`)
-      try {
-        store.setJobWake(project.id, job.id, {
-          mode: wake.mode,
-          wakeAt: new Date().toISOString(),
-          wakeDelayMs: Date.now() - repliedAtMs,
-          wakeMs: wake.ms,
-        })
-      } catch (error) {
-        logError('could not record the job wake timing', error)
+    if (waitOutcome.kind === 'user') {
+      // The coordinator got a user message while the job is in flight: return to
+      // the coordinator now so it can read and answer, and let the job finish in
+      // the background. Its lane reply (or withheld notice) still wakes the
+      // coordinator when the worker settles.
+      const continueAfterUser = async () => {
+        try {
+          await agent.whenIdle()
+        } catch (error) {
+          store.markJobInterrupted(project.id, job.id, String(error?.message ?? error))
+          try { agent.cancel({ kind: 'relay-error' }) } catch {}
+          logError(`job ${job.id} to ${label} failed after the user spoke`, error)
+          return
+        }
+        const outcomeText = await finishJob()
+        if (typeof outcomeText === 'string' && outcomeText.includes('withheld')) {
+          try {
+            await wakeCoordinator(project.id, `[relay: job ${job.id} to ${label} @ ${project.name}]\n${outcomeText}`, `Job ${job.id} @ ${project.name}`)
+          } catch (error) {
+            logError('could not tell the coordinator a withheld job result', error)
+          }
+        }
       }
-    } catch (error) {
-      logError('could not wake the coordinator with a lane reply', error)
-      return `Job ${job.id} to ${label} completed in project "${after.name}", but the coordinator wake failed: ${String(error?.message ?? error)}`
+      void continueAfterUser().catch((error) => logError(`the in-flight job ${job.id} to ${label} could not be finished after the user spoke`, error))
+      return [
+        `Job ${job.id} to ${label} is still in flight in project "${project.name}".`,
+        'The user spoke to you while the job was running, so relay_send returned early: read and answer the user\'s message now.',
+        'If the message is not in this step, end your turn — it arrives as your next turn.',
+        'The worker keeps running; its lane reply will still arrive as a relay wake when it finishes. Do not call wait_agent or poll.',
+      ].join('\n')
     }
-    return `Job ${job.id} to ${label} completed; its lane reply was delivered to the coordinator as a relay wake. End your turn now; the lane reply arrives as a relay wake.`
+    return finishJob()
   }
 
   /**
@@ -368,7 +458,7 @@ export function createRelay(ctx, store, options = {}) {
       throw new Error(`worker ${label} is busy: its agent is ${liveBefore.status}`)
     }
     const planId = planActive ? project.plan.id : null
-    return sendJob(project, worker, message, planId)
+    return sendJob(project, worker, message, planId, callerAgent)
   }
 
   const statusObject = (callerAgent) => {

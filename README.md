@@ -20,6 +20,10 @@ session stays visible in the sidebar after its reply.
 Version **0.2.3** adds DSH 0.3.0-rc.x Host connection compatibility.
 Version **0.2.4** is the privacy-scrubbed packaging republish of 0.2.3; no
 functional changes.
+Version **0.3.0** adds mid-flight user speech: while `relay_send` waits on a
+worker, a user-authored message to the coordinator ends the wait early, the
+coordinator can answer the user, and the job keeps running until its lane reply
+still wakes the coordinator.
 
 ## DSH runtime compatibility
 
@@ -213,6 +217,15 @@ placeholders; the migration shape and job records are unchanged).
    The coordinator reports; its turn ends. The relay then stays idle.
 5. **Nothing is dispatched to anyone until the user speaks again** (or that
    project has an active plan).
+
+**Mid-flight user speech.** While `relay_send` waits on the worker, it watches
+the coordinator's inbox. If the coordinator receives a user-authored message
+(the user typed to the coordinator, or steered it), `relay_send` returns early
+with a note that the job is still in flight; the coordinator reads and answers
+the user, and the job keeps running. When the worker settles, its lane reply
+still wakes the coordinator as a relay wake (a withheld result is reported the
+same way). A relay-sourced message (a wake, a lane reply, a plan notice) never
+ends the wait.
 
 The wake is a complete message and a visible prefix:
 

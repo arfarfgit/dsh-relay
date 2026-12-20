@@ -142,6 +142,105 @@ test('a resumed worker is retained, its session is not disposed at the wake', as
   }
 })
 
+test('relay_send returns early when the user speaks while the job is in flight, and the lane reply still wakes later', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-relay-midflight-'))
+  try {
+    const store = createRelayStore({ dataDir: dir })
+    store.boot()
+    const project = store.createProject('P1')
+    store.setCoordinator(project.id, 'session-coord')
+    store.addWorker(project.id, 'SITE', 'session-site')
+
+    const listeners = new Set()
+    const emit = (name, payload) => {
+      for (const entry of [...listeners]) if (entry.name === name) entry.handler(payload)
+    }
+    const coordinatorSession = {
+      id: 'session-coord',
+      messages: [message('user', 'Please dispatch a job.', { kind: 'user' })],
+      deriveMessages() { return this.messages },
+    }
+    const coordinator = {
+      id: 'session-coord',
+      session: coordinatorSession,
+      status: 'idle',
+      inbox: { nextStep: [], nextTurn: [] },
+      wakes: [],
+      followup(wake) { this.wakes.push(wake) },
+      steer() {},
+      whenIdle: () => Promise.resolve(),
+    }
+
+    let finishTurn
+    const worker = {
+      id: 'session-site',
+      session: { id: 'session-site', messages: [], deriveMessages() { return this.messages } },
+      status: 'idle',
+      followup(job) {
+        this.session.messages.push(job)
+        this.status = 'running'
+        this.turn = new Promise((resolve) => {
+          finishTurn = () => {
+            this.session.messages.push(message('assistant', 'WORKER-REPLY-DONE'))
+            this.status = 'idle'
+            resolve()
+          }
+        })
+      },
+      whenIdle() { return this.turn ?? Promise.resolve() },
+      cancel() {},
+    }
+
+    const ctx = {
+      on(name, handler) {
+        const entry = { name, handler }
+        listeners.add(entry)
+        return () => { listeners.delete(entry) }
+      },
+      agents: {
+        get: (id) => (id === 'session-coord' ? coordinator : id === 'session-site' ? worker : undefined),
+        resume: async () => { throw new Error('unexpected resume') },
+      },
+      logger: { error: () => {} },
+    }
+    const relay = createRelay(ctx, store, { logger: ctx.logger })
+
+    const pending = relay.dispatch(coordinator, 'SITE', 'Do the job.')
+    let settled = false
+    pending.then(() => { settled = true }, () => { settled = true })
+    await delay(20)
+
+    // A relay-sourced insert (our own wake shape) must not end the wait.
+    const relaySourceMessage = message('user', 'relay wake', { kind: 'dsh-relay' })
+    coordinator.inbox.nextStep.push(relaySourceMessage)
+    emit('agent/inbox/inserted', { agent: coordinator, message: relaySourceMessage })
+    await delay(20)
+    assert.equal(settled, false, 'a non-user insert must not end the wait')
+
+    // The user speaks to the coordinator while the worker is still running.
+    const userMessage = message('user', 'Stop and answer me now.', { kind: 'user' })
+    coordinator.inbox.nextStep.push(userMessage)
+    emit('agent/inbox/inserted', { agent: coordinator, message: userMessage })
+
+    const result = await pending
+    assert.match(result, /still in flight/i)
+    assert.match(result, /user spoke/i)
+    assert.equal(coordinator.wakes.length, 0, 'no lane reply wake yet')
+    assert.equal(store.snapshot().projects[0].jobs[0].status, 'inflight')
+
+    // The worker finishes in the background: the lane reply still wakes the coordinator.
+    finishTurn()
+    await delay(60)
+    assert.equal(coordinator.wakes.length, 1)
+    assert.match(coordinator.wakes[0].content[0].text, /\[relay: lane reply from SITE @ P1\]/)
+    assert.match(coordinator.wakes[0].content[0].text, /WORKER-REPLY-DONE/)
+    assert.equal(store.snapshot().projects[0].jobs[0].status, 'replied')
+    relay.dispose()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('a resumed coordinator is retained when an approved plan wakes it', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'dsh-relay-coord-'))
   try {
