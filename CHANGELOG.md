@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.1 — 2026-12-29
+
+- Report a finished plan up the hierarchy: when the coordinator that calls
+  `relay_plan_complete` is itself a worker of another project (a manager project),
+  the relay now wakes that parent project's coordinator with the coordinator's
+  final assistant text once its turn settles, as a `dsh-relay` notice
+  (`[relay: coordinator report from <LABEL> @ <parent>]`). Previously the
+  parent's job closed when the coordinator's first turn ended (plan parked for
+  approval), so plan completion never reached the manager.
+- New unit test in `tests/relay.test.mjs`.
+
 ## 0.3.0 — 2026-12-20
 
 - Mid-flight user speech: while `relay_send` waits for its worker, the relay

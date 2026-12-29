@@ -484,10 +484,57 @@ export function createRelay(ctx, store, options = {}) {
     return store.startPlan(project.id, steps, budget)
   }
 
+  /** Projects in which this session is listed as a worker (its "parent" projects). */
+  const parentProjectsFor = (sessionId) => {
+    if (typeof sessionId !== 'string' || sessionId === '') return []
+    return store.snapshot().projects.filter((entry) => entry.workers.some((worker) => worker.sessionId === sessionId))
+  }
+
+  /**
+   * Report a finished plan up to the coordinator(s) of the project(s) where the
+   * calling coordinator is itself a worker. The report is the coordinator's
+   * final assistant text; relay_plan_complete is a tool call inside the turn, so
+   * the text is read once the turn settles (whenIdle), never before.
+   */
+  const reportPlanUp = (callerAgent, project, plan) => {
+    const sessionId = callerAgent?.session?.id
+    const parents = parentProjectsFor(sessionId)
+    if (parents.length === 0) return
+    const settle = typeof callerAgent?.whenIdle === 'function' ? callerAgent.whenIdle() : Promise.resolve()
+    const deliver = async () => {
+      try {
+        await settle
+      } catch {
+        // A rejected idle wait must not hide the report; read what the session has.
+      }
+      const reply = capReply(textOf(lastAssistant(callerAgent.session)))
+      const body = reply === '' ? '(the coordinator produced no assistant text; read its session)' : reply
+      for (const parent of parents) {
+        const worker = parent.workers.find((entry) => entry.sessionId === sessionId)
+        const label = worker === undefined ? project.name : worker.label
+        const text = [
+          `[relay: coordinator report from ${label} @ ${parent.name}]`,
+          `Project: ${parent.name}`,
+          '',
+          body,
+          '',
+          `Coordinator session: ${sessionId} (plan ${plan.id} in project "${project.name}" is ${plan.state}).`,
+        ].join('\n')
+        try {
+          await wakeCoordinator(parent.id, text, `Coordinator report from ${label} @ ${parent.name}`)
+        } catch (error) {
+          logError('could not wake the parent coordinator with a plan report', error)
+        }
+      }
+    }
+    void deliver().catch((error) => logError('could not deliver a plan report', error))
+  }
+
   const planComplete = (callerAgent) => {
     const project = resolveProject(callerAgent)
     const plan = store.completePlan(project.id)
     clearDeadline(project.id)
+    reportPlanUp(callerAgent, project, plan)
     return plan
   }
 

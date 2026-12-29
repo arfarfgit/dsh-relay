@@ -241,6 +241,71 @@ test('relay_send returns early when the user speaks while the job is in flight, 
   }
 })
 
+test('a completed plan is reported up to the coordinator of the project where its coordinator is a worker', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-relay-reportup-'))
+  try {
+    const store = createRelayStore({ dataDir: dir })
+    store.boot()
+    const child = store.createProject('CHILD')
+    const parent = store.createProject('PARENT')
+    store.setCoordinator(child.id, 'session-coord')
+    store.setCoordinator(parent.id, 'session-manager')
+    store.addWorker(parent.id, 'COORDINATOR', 'session-coord')
+    store.startPlan(child.id, ['one'], { maxMinutes: 10, maxDispatches: 2, maxRelayTurns: 10 })
+    store.approvePlan(child.id)
+
+    const managerWakes = []
+    const manager = {
+      session: { id: 'session-manager', messages: [], deriveMessages() { return this.messages } },
+      status: 'idle',
+      followup(wake) { managerWakes.push(wake) },
+    }
+    const coordinatorSession = { id: 'session-coord', messages: [], deriveMessages() { return this.messages } }
+    let finishTurn
+    const coordinator = {
+      id: 'session-coord',
+      session: coordinatorSession,
+      status: 'running',
+      whenIdle() {
+        return new Promise((resolve) => {
+          finishTurn = () => {
+            coordinator.status = 'idle'
+            resolve()
+          }
+        })
+      },
+      followup() {},
+    }
+    const ctx = {
+      agents: {
+        get: (id) => (id === 'session-manager' ? manager : id === 'session-coord' ? coordinator : undefined),
+      },
+      logger: { error: () => {} },
+    }
+    const relay = createRelay(ctx, store, { logger: ctx.logger })
+
+    const plan = relay.planComplete(coordinator)
+    assert.equal(plan.state, 'done')
+    await delay(20)
+    assert.equal(managerWakes.length, 0, 'no report is sent before the coordinator turn settles')
+
+    coordinatorSession.messages.push(message('assistant', 'COORDINATOR-REPORT-UP-OK'))
+    finishTurn()
+    await delay(40)
+
+    assert.equal(managerWakes.length, 1, 'the parent coordinator receives the report once')
+    const text = managerWakes[0].content[0].text
+    assert.match(text, /\[relay: coordinator report from COORDINATOR @ PARENT\]/)
+    assert.match(text, /Project: PARENT/)
+    assert.match(text, /COORDINATOR-REPORT-UP-OK/)
+    assert.match(text, new RegExp(`plan ${plan.id} in project "CHILD" is done`))
+    assert.equal(managerWakes[0].source.kind, 'dsh-relay')
+    relay.dispose()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('a resumed coordinator is retained when an approved plan wakes it', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'dsh-relay-coord-'))
   try {

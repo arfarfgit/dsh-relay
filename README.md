@@ -262,6 +262,13 @@ full text.
 5. The loop also ends when the coordinator calls `relay_stop`, the user runs
    `/relay stop` or the card **Stop** in that project, a budget is exhausted, or
    the Host restarts.
+6. **Report up.** If the coordinator session is also a worker of another project
+   (for example a manager project where it is a worker labelled `COORDINATOR`),
+   a completed plan wakes that parent project's coordinator with the
+   coordinator's final assistant text (read after its turn settles) as a
+   `dsh-relay` notice:
+   `[relay: coordinator report from <LABEL> @ <parent>]`. A stopped plan does
+   not report up.
 
 Budget:
 
