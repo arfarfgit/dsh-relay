@@ -479,7 +479,8 @@ async function main() {
   check(3, 'the unlocked dispatch created exactly one job', afterUnlock.jobs.length === beforeGate.jobs.length + 1, { before: beforeGate.jobs.length, jobs: afterUnlock.jobs.length })
   evidence.tests[3].evidence = { gateCall, beforeJobs: beforeGate.jobs.length, unlockCall, afterJobs: afterUnlock.jobs.length }
 
-  // T4: one job per worker. Start first, observe inflight, then race a second call.
+  // T4: one job per worker. Start first, observe inflight, then a second call
+  // is queued to the busy worker's inbox as its next turn (relay = wake-up signal).
   await client.prompt(sessions.coord, 'Do not call any tools. Reply with the single word READY.', true)
   const firstB = client.tool(sessions.coord, 'relay_send', {
     label: 'TEST-LANE-B',
@@ -488,10 +489,10 @@ async function main() {
   const inflightB = await waitFor('TEST-LANE-B inflight job', async () => client.state(), (state) => state.jobs.some((job) => job.label === 'TEST-LANE-B' && job.status === 'inflight'), 60000, 50)
   const secondB = await client.tool(sessions.coord, 'relay_send', {
     label: 'TEST-LANE-B',
-    message: 'This second call must be refused while the first is in flight.',
+    message: 'Reply with the single word QUEUED-OK. Do not write any file.',
   })
   const firstBResult = await firstB
-  check(4, 'second relay_send to a busy worker is refused', secondB.ok === false && (secondB.text.includes('already has a job in flight') || secondB.text.includes('busy')), secondB.text)
+  check(4, 'second relay_send to a busy worker is queued, not refused', secondB.ok === true && /queued/i.test(secondB.text), secondB.text)
   check(4, 'first relay_send completed', firstBResult.ok === true, firstBResult.text)
   await waitFor('token B file', async () => fileText(tokenFile('token-B.txt')), (text) => text === tokens.B, 180000, 250)
   await waitForRelayReport(client, sessions.coord, 3)

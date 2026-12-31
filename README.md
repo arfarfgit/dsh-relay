@@ -180,7 +180,9 @@ Rules:
 - A worker session may appear in more than one project, under the same or
   different labels. There is **one in-flight job per session globally**: if
   project A has a job in flight to session X, project B's dispatch to X is
-  refused with an error naming project A.
+  refused with an error naming project A. A message from the same project while
+  its job is still in flight is not refused: it is queued to the worker's inbox
+  as its next turn and no second job is recorded.
 - A project has at most one plan, with its own dispatches, relay turns, wall
   time and deadline timer. A project's active plan never unlocks a different
   project's relay-wake turn.
@@ -212,7 +214,11 @@ placeholders; the migration shape and job records are unchanged).
 2. The coordinator calls `relay_send(label, message)`. The caller's session
    resolves the project; the label resolves inside it.
 3. The relay wakes that worker (live agent, or resume from disk if closed), waits
-   until the worker is idle, and reads its final assistant reply.
+   until the worker is idle, and reads its final assistant reply. A worker whose
+   agent is already running is not refused: the message is queued to its inbox
+   as its next turn and the wait covers the whole agent. When the same project
+   already has a job in flight to it, the message is queued to its inbox as an
+   extra turn and no second job is recorded.
 4. The relay wakes that project's coordinator with a clearly tagged lane reply.
    The coordinator reports; its turn ends. The relay then stays idle.
 5. **Nothing is dispatched to anyone until the user speaks again** (or that
@@ -403,8 +409,12 @@ One in-flight job per session remains enforced globally.
   session row stays in the sidebar. It is not released after each job. The
   expected lane count is small (about 19); each resumed session costs one live
   agent until the Host/plugin shuts down.
-- A live worker that is already running is refused, not queued. The relay
-  records no job in that case.
+- A live worker that is already running is queued, not refused: the message is
+  delivered to its inbox via `followup` as its next turn, the job is recorded,
+  and the relay waits for the whole agent to go idle (the current turn and the
+  queued one). When the worker already has a job in flight in the same project,
+  the message is queued to its inbox and no second job is recorded; a job in
+  flight in another project is still refused.
 - A stop does not cancel in-flight worker turns. Their results are withheld.
 - A project cannot be deleted while a job is in flight; a coordinator cannot be
   changed while a project job is in flight; a worker cannot be removed while its

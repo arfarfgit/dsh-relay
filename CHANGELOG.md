@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.3.2 — 2026-12-31
+
+- A busy worker is no longer refused: the relay message is itself a wake-up
+  signal. When the worker's agent is already running, `relay_send` queues the
+  message to its inbox via `followup` (its next turn) and still waits for the
+  whole agent to go idle before reading the reply and waking the coordinator.
+- When the same project already has a job in flight to that worker, the message
+  is queued to the worker's inbox as its next turn and no second job is
+  recorded; the in-flight job's lane reply wake still arrives when the worker
+  settles. A job in flight in another project is still refused (one in-flight
+  job per session globally).
+- README and the `relay_send` tool description updated. New unit tests in
+  `tests/relay.test.mjs`; the acceptance T4 expectation now checks the queued
+  result.
+
 ## 0.3.1 — 2026-12-29
 
 - Report a finished plan up the hierarchy: when the coordinator that calls

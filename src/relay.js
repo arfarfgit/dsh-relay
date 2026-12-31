@@ -288,10 +288,6 @@ export function createRelay(ctx, store, options = {}) {
 
   const sendJob = async (project, worker, text, planId, coordinator) => {
     const label = worker.label
-    const liveBefore = ctx.agents.get(worker.sessionId)
-    if (liveBefore !== undefined && liveBefore.status !== 'idle') {
-      throw new Error(`worker ${label} is busy: its agent is ${liveBefore.status}`)
-    }
     const started = store.beginJob(project.id, label, worker.sessionId, planId)
     if (!started.ok) throw new Error(started.error)
     const job = started.job
@@ -300,9 +296,9 @@ export function createRelay(ctx, store, options = {}) {
     try {
       ensured = await ensureAgent(worker.sessionId)
       retainWorker(ensured, worker)
-      if (ensured.agent.status !== 'idle') {
-        throw new Error(`worker ${label} is busy: its agent is ${ensured.agent.status}`)
-      }
+      // A running worker is not refused: followup queues the message as its
+      // next turn and whenIdle waits for the whole agent (the current turn and
+      // the queued one). The relay message is also a wake-up signal.
     } catch (error) {
       store.markJobInterrupted(project.id, job.id, String(error?.message ?? error))
       throw new Error(`could not wake worker ${label}: ${String(error?.message ?? error)}`)
@@ -427,6 +423,20 @@ export function createRelay(ctx, store, options = {}) {
   }
 
   /**
+   * Deliver a message to a busy worker's inbox as its next turn: the relay
+   * message is itself a wake-up signal, so a busy worker is not refused.
+   */
+  const queueToWorker = async (project, worker, text) => {
+    let agent = ctx.agents.get(worker.sessionId)
+    if (agent === undefined) {
+      const ensured = await ensureAgent(worker.sessionId)
+      retainWorker(ensured, worker)
+      agent = ensured.agent
+    }
+    agent.followup(makeRelayMessage(text, `Queued message for ${worker.label} @ ${project.name}`))
+  }
+
+  /**
    * Dispatch one job. The caller's session resolves the project and carries the
    * per-project consent gate.
    */
@@ -449,13 +459,19 @@ export function createRelay(ctx, store, options = {}) {
     }
 
     const busy = store.inflightForSession(worker.sessionId)
-    if (busy !== null) {
-      if (busy.projectId === project.id) throw new Error(`worker ${label} already has a job in flight`)
+    if (busy !== null && busy.projectId !== project.id) {
       throw new Error(`worker ${label} is busy: session ${worker.sessionId} has a job in flight in project "${busy.projectName}"`)
     }
-    const liveBefore = ctx.agents.get(worker.sessionId)
-    if (liveBefore !== undefined && liveBefore.status !== 'idle') {
-      throw new Error(`worker ${label} is busy: its agent is ${liveBefore.status}`)
+    if (busy !== null) {
+      // Same-project job already in flight: queue the message as the worker's
+      // next turn instead of refusing. No second job is recorded; the
+      // in-flight job's lane reply wake still arrives when the worker settles.
+      await queueToWorker(project, worker, message)
+      return [
+        `Job to ${label} in project "${project.name}" was queued, not started as a new job: the worker already has a job in flight.`,
+        'The message is in its inbox and becomes its next turn after the current one; no new job was recorded.',
+        'The in-flight job\'s lane reply wake still arrives when the worker settles. End your turn without polling.',
+      ].join(' ')
     }
     const planId = planActive ? project.plan.id : null
     return sendJob(project, worker, message, planId, callerAgent)

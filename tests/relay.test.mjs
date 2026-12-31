@@ -241,6 +241,115 @@ test('relay_send returns early when the user speaks while the job is in flight, 
   }
 })
 
+test('relay_send queues a message to a running worker and completes when the agent goes idle', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-relay-busy-running-'))
+  try {
+    const store = createRelayStore({ dataDir: dir })
+    store.boot()
+    const project = store.createProject('P1')
+    store.setCoordinator(project.id, 'session-coord')
+    store.addWorker(project.id, 'SITE', 'session-site')
+
+    const coordinatorSession = {
+      id: 'session-coord',
+      messages: [message('user', 'Please dispatch a job.', { kind: 'user' })],
+      deriveMessages() { return this.messages },
+    }
+    const coordinator = {
+      id: 'session-coord',
+      session: coordinatorSession,
+      status: 'idle',
+      inbox: { nextStep: [], nextTurn: [] },
+      wakes: [],
+      followup(wake) { this.wakes.push(wake) },
+      whenIdle: () => Promise.resolve(),
+    }
+    let finishTurn
+    const workerSession = { id: 'session-site', messages: [], deriveMessages() { return this.messages } }
+    const worker = {
+      id: 'session-site',
+      session: workerSession,
+      status: 'running',
+      queued: [],
+      followup(job) {
+        this.queued.push(job)
+        this.session.messages.push(job)
+        setTimeout(() => {
+          this.session.messages.push(message('assistant', 'BUSY-WORKER-REPLY-OK'))
+          this.status = 'idle'
+          finishTurn()
+        }, 20)
+      },
+      whenIdle() { return new Promise((resolve) => { finishTurn = resolve }) },
+      cancel() {},
+    }
+    const ctx = {
+      agents: { get: (id) => (id === 'session-coord' ? coordinator : id === 'session-site' ? worker : undefined) },
+      logger: { error: () => {} },
+    }
+    const relay = createRelay(ctx, store, { logger: ctx.logger })
+
+    const result = await relay.dispatch(coordinator, 'SITE', 'Message for the busy coordinator.')
+    assert.match(result, /lane reply was delivered/)
+    assert.equal(worker.queued.length, 1, 'the message was queued to the running worker via followup')
+    assert.match(worker.queued[0].content[0].text, /Message for the busy coordinator\./)
+    assert.equal(coordinator.wakes.length, 1)
+    assert.match(coordinator.wakes[0].content[0].text, /BUSY-WORKER-REPLY-OK/)
+    assert.equal(store.snapshot().projects[0].jobs[0].status, 'replied')
+    relay.dispose()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('a message to a worker with a job in flight in the same project is queued, not refused', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-relay-busy-inflight-'))
+  try {
+    const store = createRelayStore({ dataDir: dir })
+    store.boot()
+    const project = store.createProject('P1')
+    store.setCoordinator(project.id, 'session-coord')
+    store.addWorker(project.id, 'SITE', 'session-site')
+    store.beginJob(project.id, 'SITE', 'session-site', null)
+
+    const coordinatorSession = {
+      id: 'session-coord',
+      messages: [message('user', 'Please dispatch a job.', { kind: 'user' })],
+      deriveMessages() { return this.messages },
+    }
+    const coordinator = {
+      id: 'session-coord',
+      session: coordinatorSession,
+      status: 'idle',
+      inbox: { nextStep: [], nextTurn: [] },
+      wakes: [],
+      followup(wake) { this.wakes.push(wake) },
+      whenIdle: () => Promise.resolve(),
+    }
+    const queued = []
+    const worker = {
+      id: 'session-site',
+      session: { id: 'session-site', messages: [], deriveMessages() { return this.messages } },
+      status: 'running',
+      followup(job) { queued.push(job) },
+    }
+    const ctx = {
+      agents: { get: (id) => (id === 'session-coord' ? coordinator : id === 'session-site' ? worker : undefined) },
+      logger: { error: () => {} },
+    }
+    const relay = createRelay(ctx, store, { logger: ctx.logger })
+
+    const result = await relay.dispatch(coordinator, 'SITE', 'Extra message while busy.')
+    assert.match(result, /queued/i)
+    assert.equal(queued.length, 1, 'the message was queued to the busy worker inbox')
+    assert.match(queued[0].content[0].text, /Extra message while busy\./)
+    assert.equal(store.snapshot().projects[0].jobs.length, 1, 'no second job was recorded')
+    relay.dispose()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('a completed plan is reported up to the coordinator of the project where its coordinator is a worker', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'dsh-relay-reportup-'))
   try {
