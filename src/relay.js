@@ -87,7 +87,7 @@ function planProgressText(project) {
   if (dispatched >= total) {
     return `${base} All declared steps have been dispatched. Call relay_plan_complete when the work is done.`
   }
-  return `${base} Continue with the next step using relay_send; after it returns, end your turn without polling.`
+  return `${base} Continue with the next step using relay_send (independent steps can be dispatched together in one step); after it returns, end your turn without polling.`
 }
 
 /**
@@ -579,7 +579,7 @@ export function createRelay(ctx, store, options = {}) {
       'Steps:',
       steps,
       `Budget: maxDispatches=${plan.budget.maxDispatches}, maxMinutes=${plan.budget.maxMinutes}, maxRelayTurns=${plan.budget.maxRelayTurns}.`,
-      'Execute the steps in order with relay_send. After each relay_send returns, end your turn without calling wait_agent or any polling tool; the lane reply arrives as a relay wake. Do not ask the user questions during the plan. When all steps are done, call relay_plan_complete.',
+      'Execute the steps with relay_send. Steps that do not depend on each other can be dispatched together: call relay_send for several labels in the same step and they run concurrently. After the relay_send calls return, end your turn without calling wait_agent or any polling tool; each lane reply arrives as a relay wake. Do not ask the user questions during the plan. When all steps are done, call relay_plan_complete.',
     ].join('\n')
     try {
       await wakeCoordinator(projectId, text, `Plan approved: ${before.name}`)

@@ -177,6 +177,7 @@ function registerTools(ctx, store, relay) {
     description:
       'Dispatch one job message to one named worker session in the calling coordinator\'s project and wait for its turn to settle. '
       + 'The lane reply returns later as a relay wake, not in this tool result. '
+      + 'Independent calls made in the same step run concurrently: call relay_send for several labels at once to fan out to several lanes. Each lane reply arrives as its own relay wake when that worker settles. '
       + 'A worker whose agent is already running is not refused: the message is queued to its inbox as its next turn (the relay message is itself a wake-up signal), and a job already in flight in this project keeps the message queued without a second job; a job in flight in another project is still refused. '
       + 'If the coordinator receives a user message while the job is in flight, the call returns early so the coordinator can read and answer the user; the job keeps running and its lane reply still arrives as a relay wake. '
       + 'In Step mode the tool refuses a call from a relay-wake turn unless the calling coordinator\'s project has an active Plan.',
@@ -185,6 +186,7 @@ function registerTools(ctx, store, relay) {
       message: { type: 'string', required: true, description: 'The complete one-job brief delivered to the worker unchanged.' },
     },
     output: textOutput((value) => value),
+    isConcurrencySafe: () => true,
     async execute(args, exec) {
       return relay.dispatch(exec?.agent, args.label, args.message)
     },

@@ -224,6 +224,16 @@ placeholders; the migration shape and job records are unchanged).
 5. **Nothing is dispatched to anyone until the user speaks again** (or that
    project has an active plan).
 
+**Parallel dispatch.** `relay_send` is concurrency-safe in the harness executor:
+several `relay_send` calls made in the same step run concurrently, so one
+coordinator can fan out to several lanes at once (for example WRITER, SITE,
+SCRAPER and LEGAL in one step). Each call blocks until its own worker settles;
+each worker's lane reply wakes the coordinator as its own relay wake. The
+one-in-flight-job-per-session rule still applies — two calls to the same label
+queue the second message to that worker's inbox instead of starting a second
+job. Plan steps may be batched the same way when they do not depend on each
+other.
+
 **Mid-flight user speech.** While `relay_send` waits on the worker, it watches
 the coordinator's inbox. If the coordinator receives a user-authored message
 (the user typed to the coordinator, or steered it), `relay_send` returns early
@@ -314,7 +324,7 @@ resolves the project:
 
 | Tool | Purpose |
 |---|---|
-| `relay_send(label, message)` | Dispatch one job to a label in the caller's project and wait for its turn. |
+| `relay_send(label, message)` | Dispatch one job to a label in the caller's project and wait for its turn. Concurrency-safe: calls in the same step run concurrently (fan out to several lanes). |
 | `relay_status()` | The caller's project: name, coordinator, workers, plan, recent jobs and notices. |
 | `relay_plan_start(steps[], budget?)` | Park that project's plan as pending approval. |
 | `relay_plan_complete()` | Declare that project's active plan done; refused while a project job is in flight. |

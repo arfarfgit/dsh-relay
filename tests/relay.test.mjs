@@ -350,6 +350,83 @@ test('a message to a worker with a job in flight in the same project is queued, 
   }
 })
 
+test('relay_send calls to different workers run concurrently and each wakes the coordinator', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-relay-parallel-'))
+  try {
+    const store = createRelayStore({ dataDir: dir })
+    store.boot()
+    const project = store.createProject('P1')
+    store.setCoordinator(project.id, 'session-coord')
+    store.addWorker(project.id, 'SITE', 'session-site')
+    store.addWorker(project.id, 'WRITER', 'session-writer')
+
+    const coordinatorSession = {
+      id: 'session-coord',
+      messages: [message('user', 'Dispatch to several lanes at once.', { kind: 'user' })],
+      deriveMessages() { return this.messages },
+    }
+    const coordinator = {
+      id: 'session-coord',
+      session: coordinatorSession,
+      status: 'idle',
+      inbox: { nextStep: [], nextTurn: [] },
+      wakes: [],
+      followup(wake) { this.wakes.push(wake) },
+      whenIdle: () => Promise.resolve(),
+    }
+    let finished = 0
+    const startedWhenFinished = []
+    const makeWorker = (id, replyText) => {
+      let finish
+      return {
+        id,
+        session: { id, messages: [], deriveMessages() { return this.messages } },
+        status: 'idle',
+        followup(job) {
+          startedWhenFinished.push(finished)
+          this.session.messages.push(job)
+          this.status = 'running'
+          setTimeout(() => {
+            this.session.messages.push(message('assistant', replyText))
+            this.status = 'idle'
+            finished += 1
+            finish()
+          }, 40)
+        },
+        whenIdle() { return new Promise((resolve) => { finish = resolve }) },
+        cancel() {},
+      }
+    }
+    const site = makeWorker('session-site', 'SITE-REPLY-OK')
+    const writer = makeWorker('session-writer', 'WRITER-REPLY-OK')
+    const ctx = {
+      agents: {
+        get: (id) => (id === 'session-coord' ? coordinator : id === 'session-site' ? site : id === 'session-writer' ? writer : undefined),
+      },
+      logger: { error: () => {} },
+    }
+    const relay = createRelay(ctx, store, { logger: ctx.logger })
+
+    const [a, b] = await Promise.all([
+      relay.dispatch(coordinator, 'SITE', 'brief SITE'),
+      relay.dispatch(coordinator, 'WRITER', 'brief WRITER'),
+    ])
+    assert.match(a, /lane reply was delivered/)
+    assert.match(b, /lane reply was delivered/)
+    assert.deepEqual(startedWhenFinished, [0, 0], 'both workers were started before either finished')
+    const jobs = store.snapshot().projects[0].jobs
+    assert.equal(jobs.length, 2)
+    assert.ok(jobs.every((job) => job.status === 'replied'))
+    assert.equal(coordinator.wakes.length, 2)
+    const texts = coordinator.wakes.map((wake) => wake.content[0].text).join('\n')
+    assert.match(texts, /SITE-REPLY-OK/)
+    assert.match(texts, /WRITER-REPLY-OK/)
+    relay.dispose()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('a completed plan is reported up to the coordinator of the project where its coordinator is a worker', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'dsh-relay-reportup-'))
   try {

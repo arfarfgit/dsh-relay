@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.4.0 — 2026-12-31
+
+- Parallel dispatch: `relay_send` is now concurrency-safe in the harness
+  executor (`isConcurrencySafe: () => true`), so several `relay_send` calls
+  made in the same step run concurrently. One coordinator can fan out to
+  several lanes at once (WRITER, SITE, SCRAPER, LEGAL, ...). Each call waits
+  for its own worker; each lane reply wakes the coordinator as its own relay
+  wake. The plan-approved text and plan progress text now say independent
+  steps can be dispatched together.
+- The one-in-flight-job-per-session rule is unchanged: a second call to the
+  same label queues the message to that worker's inbox (0.3.2 behaviour).
+- New unit test in `tests/relay.test.mjs` (two workers started before either
+  finished, two replied jobs, two wakes). README updated.
+
 ## 0.3.2 — 2026-12-31
 
 - A busy worker is no longer refused: the relay message is itself a wake-up
